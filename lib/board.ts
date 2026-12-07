@@ -177,7 +177,7 @@ export function buildBoard(
       'Category multiples are medians of market-cap / TVL over the snapshot’s own traded peers, shrunk toward the global median for small samples.',
       'Growth uses the 7-day TVL change, clamped to -80%…+200% and weighted 0.8; maturity saturates with operating age; breadth adds up to ~11% for chain count.',
       'The odds model is a logistic regression on “has a token recorded”, fitted on the snapshot itself; it is a propensity, not a prediction that a launch will happen.',
-      'Farm economics assume a 7.5% airdrop pool, a farmer base of 2% of TVL, at most 5% of the pool to one farmer, and 5%/yr on idle capital; gas costs are per-chain estimates.',
+      'Farm economics assume a 7.5% airdrop pool, a farmer base of 2% of TVL, at most 5% of the pool to one farmer, 5%/yr on idle capital, and the farmer’s time charged at $25/hour; gas costs are per-chain estimates. A plan is FARM only when its net clears $25/hour of the farmer’s time.',
       'Implied values are the model’s claims about what a launch would be worth if the protocol’s record stayed as the data shows it — not financial advice.',
     ],
     rows,

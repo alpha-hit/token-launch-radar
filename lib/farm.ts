@@ -35,6 +35,7 @@ export interface FarmPlan {
   total_gas_usd: number;
   total_time_min: number;
   opportunity_cost_usd: number;
+  time_cost_usd: number;
   expected_airdrop_usd: number;
   net_usd: number;
   net_per_hour_usd: number;
@@ -87,6 +88,8 @@ const AIRDROP_SHARE = 0.075; // assumed: 7.5% of implied value to users
 const FARMER_BASE_SHARE = 0.02; // assumed active-farmer base: 2% of TVL
 const MAX_USER_POOL_SHARE = 0.05; // one farmer takes at most 5% of the pool
 const OPPORTUNITY_APR = 0.05; // 5% a year on idle capital
+const TIME_RATE_USD_PER_HOUR = 25; // a farmer's active and monitoring time, charged at $25/hour
+const FARM_NET_PER_HOUR = 25; // FARM only when the net clears $25/hour of the farmer's time
 
 const round2 = (v: number): number => Math.round(v * 100) / 100;
 
@@ -233,10 +236,15 @@ export function buildFarmPlan(p: Protocol, v: Valued): FarmPlan {
   const pool = AIRDROP_SHARE * v.expected;
   const userShare = Math.min(capital / (FARMER_BASE_SHARE * p.tvl), MAX_USER_POOL_SHARE);
   const expectedAirdrop = round2(pool * userShare);
-  const net = round2(expectedAirdrop - totalGas - oppCost);
+  // The farmer's time is the scarce resource: the active minutes plus
+  // five minutes a week of checking in, charged at the time rate. A
+  // plan whose airdrop cannot pay for the hours it takes is not a farm.
   const hours = (totalTime + monitoringMin) / 60;
+  const timeCost = round2(hours * TIME_RATE_USD_PER_HOUR);
+  const net = round2(expectedAirdrop - totalGas - oppCost - timeCost);
   const netPerHour = round2(net / hours);
-  const verdict: FarmPlan['verdict'] = net > 0 && netPerHour >= 5 ? 'FARM' : net > 0 ? 'THIN' : 'SKIP';
+  const verdict: FarmPlan['verdict'] =
+    net > 0 && netPerHour >= FARM_NET_PER_HOUR ? 'FARM' : net > 0 ? 'THIN' : 'SKIP';
   return {
     steps,
     capital_tier_usd: capital,
@@ -244,10 +252,11 @@ export function buildFarmPlan(p: Protocol, v: Valued): FarmPlan {
     total_gas_usd: totalGas,
     total_time_min: totalTime,
     opportunity_cost_usd: oppCost,
+    time_cost_usd: timeCost,
     expected_airdrop_usd: expectedAirdrop,
     net_usd: net,
     net_per_hour_usd: netPerHour,
     verdict,
-    assumptions: `Airdrop pool ${AIRDROP_SHARE * 100}% of expected value; farmer share = capital / ${FARMER_BASE_SHARE * 100}% of TVL, capped at ${MAX_USER_POOL_SHARE * 100}% of the pool; idle capital charged ${OPPORTUNITY_APR * 100}%/yr; gas is a per-chain estimate on ${mainChain(p)}.`,
+    assumptions: `Airdrop pool ${AIRDROP_SHARE * 100}% of expected value; farmer share = capital / ${FARMER_BASE_SHARE * 100}% of TVL, capped at ${MAX_USER_POOL_SHARE * 100}% of the pool; idle capital charged ${OPPORTUNITY_APR * 100}%/yr; time charged $${TIME_RATE_USD_PER_HOUR}/hour; gas is a per-chain estimate on ${mainChain(p)}.`,
   };
 }

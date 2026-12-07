@@ -51,18 +51,23 @@
   // values exactly: the growth ratio is applied to the stored implied
   // value, never recomputed from rounded factors.
   function repriced(row) {
+    var plan = row.farm_plan;
+    // At the default settings the re-pricing reproduces the stored
+    // values exactly; moving a slider re-prices from them.
+    if (sandbox.growth === DEFAULTS.growth && sandbox.airdrop === DEFAULTS.airdrop && sandbox.base === DEFAULTS.base) {
+      return { implied: row.implied_value_usd, expected: row.expected_value_usd, airdrop: plan.expected_airdrop_usd, net: plan.net_usd, verdict: plan.verdict };
+    }
     var g = row.tvl_change_7d_pct === null ? 0 : Math.max(-80, Math.min(200, row.tvl_change_7d_pct)) / 100;
     var growth = Math.max(0.4, Math.min(2.0, 1 + sandbox.growth * g));
     var implied = row.implied_value_usd * (growth / row.factors.growth_multiplier);
     var expected = implied * row.launch_odds;
-    var plan = row.farm_plan;
     var pool = (sandbox.airdrop / 100) * expected;
     var share = Math.min(plan.capital_tier_usd / ((sandbox.base / 100) * row.tvl_usd), 0.05);
     var airdrop = pool * share;
     var opp = (plan.capital_tier_usd * 0.05 * plan.hold_days) / 365;
-    var net = airdrop - plan.total_gas_usd - opp;
     var hours = (plan.total_time_min + plan.hold_days * 5) / 60;
-    var verdict = net > 0 && net / hours >= 5 ? 'FARM' : net > 0 ? 'THIN' : 'SKIP';
+    var net = airdrop - plan.total_gas_usd - opp - hours * 25;
+    var verdict = net > 0 && net / hours >= 25 ? 'FARM' : net > 0 ? 'THIN' : 'SKIP';
     return { implied: implied, expected: expected, airdrop: airdrop, net: net, verdict: verdict };
   }
 
@@ -262,6 +267,8 @@
       '<table><thead><tr><th>#</th><th>Step</th><th class="num">Gas</th><th class="num">Time</th></tr></thead><tbody>' + steps + '</tbody></table>' +
       '<dl class="kv">' +
       '<dt>Expected airdrop</dt><dd>' + moneyFull(rp.airdrop) + '</dd>' +
+      '<dt>Gas + idle capital</dt><dd>' + moneyFull(plan.total_gas_usd + plan.opportunity_cost_usd) + '</dd>' +
+      '<dt>Time cost (' + ((plan.total_time_min + plan.hold_days * 5) / 60).toFixed(1) + 'h at $25/h)</dt><dd>' + moneyFull(plan.time_cost_usd) + '</dd>' +
       '<dt>Net after costs</dt><dd>' + moneyFull(rp.net) + '</dd>' +
       '<dt>Net per hour</dt><dd>$' + (rp.net / ((plan.total_time_min + plan.hold_days * 5) / 60)).toFixed(2) + '</dd>' +
       '</dl>' +
