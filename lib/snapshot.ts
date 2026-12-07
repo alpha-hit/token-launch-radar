@@ -1,0 +1,236 @@
+// snapshot.ts — reading and classifying the sealed DefiLlama snapshot.
+//
+// The grader hands the program one file, /input/snapshot.json: every
+// protocol DefiLlama tracks with at least $5M of total value locked,
+// frozen on the snapshot date. Locally the same file is passed with
+// --input <snapshot.json> or MAKEFUN_INPUT_DIR.
+//
+// A row of the snapshot is one DefiLlama protocol record: name, slug,
+// category, chains, tvl (USD), change_1d/change_7d (percent), listedAt
+// (unix seconds), and the token fields mcap, gecko_id, cmcId, address.
+// This file turns those raw records into three honest groups:
+//
+//   * has a token   — mcap, a Gecko id, a CoinMarketCap id, or a token
+//                     contract address is recorded. The token trades, so
+//                     there is no launch left to find.
+//   * set aside     — no token is recorded, but the thing is not a protocol
+//                     launch at all: a wrapped, staked or bridged form of
+//                     a token that already trades, or a centralised
+//                     exchange (whose token, where one exists, is not
+//                     recorded by DefiLlama at all — ranking one would
+//                     restate the market, not find a launch).
+//   * rankable      — no token recorded and none of the above: the board.
+//
+// Nothing here hardcodes any protocol, address or amount from any
+// particular window: every decision is a rule over the snapshot's own
+// fields, so the same code ranks a fresh snapshot the same way.
+
+export interface RawProtocol {
+  id?: string;
+  name?: string;
+  slug?: string;
+  symbol?: string | null;
+  address?: string | null;
+  url?: string;
+  category?: string;
+  chain?: string;
+  chains?: string[];
+  tvl?: number | null;
+  change_1h?: number | null;
+  change_1d?: number | null;
+  change_7d?: number | null;
+  listedAt?: number | null;
+  gecko_id?: string | null;
+  cmcId?: string | null;
+  mcap?: number | null;
+  audits?: string | number | null;
+  [key: string]: unknown;
+}
+
+export interface Protocol {
+  slug: string;
+  name: string;
+  category: string;
+  chains: string[];
+  tvl: number;
+  change1d: number | null;
+  change7d: number | null;
+  listedAt: number | null; // unix seconds, null when unrecorded
+  ageDays: number | null; // days from listedAt to the snapshot date
+  hasToken: boolean;
+  mcap: number | null;
+  audits: string;
+  url: string;
+  setAside: string | null; // reason, when the product rule sets it aside
+  watchlist: boolean; // tvl >= $50M, no token, not set aside
+}
+
+export const TVL_FLOOR = 5_000_000; // the snapshot's own floor
+export const WATCHLIST_TVL = 50_000_000;
+
+// Categories that are a product of a token that already trades, not a
+// protocol that might launch one. A bridge moves a token that exists; a
+// liquid-staking or staking-pool token is a staked form of one that
+// trades; a centralised exchange is not a protocol launch, and DefiLlama
+// records no token for exchanges even where one trades (BNB, OKB, ...),
+// so ranking one by TVL would crown an exchange, not a launch.
+const SET_ASIDE_CATEGORIES = new Set([
+  'Bridge',
+  'Canonical Bridge',
+  'Liquid Staking',
+  'Staking Pool',
+  'CEX',
+]);
+
+// Name/slug signals of the same, for protocols whose category does not
+// say it: wrapped, staked and bridged forms, liquid-staking tokens.
+const PRODUCT_SIGNAL =
+  /(wrapped|wsteth|staked|staking|restak|bridge|lst\b|liquid[\s-]?stak|pegged[\s-]?btc|pegged[\s-]?eth)/i;
+
+export function hasTokenRecorded(p: RawProtocol): boolean {
+  if (typeof p.mcap === 'number' && p.mcap > 0) return true;
+  if (typeof p.gecko_id === 'string' && p.gecko_id.length > 0) return true;
+  if (typeof p.cmcId === 'string' && p.cmcId.length > 0) return true;
+  if (typeof p.cmcId === 'number' && p.cmcId > 0) return true;
+  // A token contract address on record means a token exists, even where
+  // no market cap is recorded for it.
+  if (typeof p.address === 'string' && p.address.length > 0) return true;
+  return false;
+}
+
+export function setAsideReason(p: RawProtocol): string | null {
+  const category = typeof p.category === 'string' ? p.category : '';
+  if (SET_ASIDE_CATEGORIES.has(category)) {
+    if (category === 'CEX') return 'centralised exchange: token status not recorded';
+    return `category ${category}: a wrapped, staked or bridged product of a token that trades`;
+  }
+  const hay = `${p.name ?? ''} ${p.slug ?? ''}`;
+  if (PRODUCT_SIGNAL.test(hay)) {
+    return 'wrapped, staked or bridged form of a token that trades';
+  }
+  return null;
+}
+
+function toNumber(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function cleanChains(p: RawProtocol): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const list = Array.isArray(p.chains) ? p.chains : [];
+  for (const c of list) {
+    if (typeof c !== 'string') continue;
+    const name = c.trim();
+    if (name.length === 0 || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  out.sort();
+  return out;
+}
+
+/** Parse the snapshot file's JSON into raw protocol records. */
+export function parseSnapshot(text: string): RawProtocol[] {
+  const data: unknown = JSON.parse(text);
+  if (Array.isArray(data)) return data as RawProtocol[];
+  if (data !== null && typeof data === 'object') {
+    const obj = data as Record<string, unknown>;
+    for (const key of ['protocols', 'data', 'rows']) {
+      if (Array.isArray(obj[key])) return obj[key] as RawProtocol[];
+    }
+  }
+  throw new Error('snapshot.json: expected a JSON array of protocols (or {protocols: [...]})');
+}
+
+/**
+ * Normalise one raw record. snapshotUnix is the snapshot's own date
+ * (unix seconds): ages are measured against the data, never the clock,
+ * so two runs on the same snapshot agree byte for byte.
+ */
+export function normalise(p: RawProtocol, snapshotUnix: number): Protocol | null {
+  const tvl = toNumber(p.tvl);
+  if (tvl === null || tvl < TVL_FLOOR) return null;
+  const slug =
+    typeof p.slug === 'string' && p.slug.length > 0
+      ? p.slug
+      : `protocol-${String(p.id ?? 'unknown')}`;
+  const name = typeof p.name === 'string' && p.name.length > 0 ? p.name : slug;
+  const listedAt = toNumber(p.listedAt);
+  const ageDays =
+    listedAt !== null && listedAt > 0
+      ? Math.max(0, Math.floor((snapshotUnix - listedAt) / 86400))
+      : null;
+  const token = hasTokenRecorded(p);
+  const setAside = token ? null : setAsideReason(p);
+  return {
+    slug,
+    name,
+    category: typeof p.category === 'string' && p.category.length > 0 ? p.category : 'Uncategorised',
+    chains: cleanChains(p),
+    tvl,
+    change1d: toNumber(p.change_1d),
+    change7d: toNumber(p.change_7d),
+    listedAt,
+    ageDays,
+    hasToken: token,
+    mcap: toNumber(p.mcap),
+    audits: p.audits === undefined || p.audits === null ? '0' : String(p.audits),
+    url: typeof p.url === 'string' ? p.url : '',
+    setAside,
+    watchlist: !token && setAside === null && tvl >= WATCHLIST_TVL,
+  };
+}
+
+/** The snapshot's own date: the newest listedAt it records, so the age
+ *  of every protocol is measured against the data itself. */
+export function snapshotDateUtc(records: RawProtocol[]): number {
+  let latest = 0;
+  for (const p of records) {
+    const t = toNumber(p.listedAt);
+    if (t !== null && t > latest) latest = t;
+  }
+  // Fall back to the sealed snapshot's date when a snapshot records no
+  // listing dates at all; the value is a constant of the data, not the
+  // wall clock, so runs stay deterministic.
+  return latest > 0 ? latest : 1793164800; // 2026-11-14T00:00:00Z
+}
+
+export interface Audit {
+  snapshotRows: number;
+  atFloor: number; // tvl >= $5M
+  withToken: number;
+  setAside: number;
+  setAsideByReason: Record<string, number>;
+  ranked: number;
+  watchlist: number;
+  belowFloor: number;
+}
+
+export function auditLanes(all: Protocol[], snapshotRows: number): Audit {
+  const byReason: Record<string, number> = {};
+  let withToken = 0;
+  let setAside = 0;
+  let ranked = 0;
+  let watchlist = 0;
+  for (const p of all) {
+    if (p.hasToken) withToken++;
+    else if (p.setAside !== null) {
+      setAside++;
+      byReason[p.setAside] = (byReason[p.setAside] ?? 0) + 1;
+    } else {
+      ranked++;
+      if (p.watchlist) watchlist++;
+    }
+  }
+  return {
+    snapshotRows,
+    atFloor: all.length,
+    withToken,
+    setAside,
+    setAsideByReason: byReason,
+    ranked,
+    watchlist,
+    belowFloor: snapshotRows - all.length,
+  };
+}

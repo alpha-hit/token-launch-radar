@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Northlight — Token Launch Radar</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="cover">
+  <div class="cover-top">
+    <div>
+      <p class="eyebrow">MAKE.FUN &middot; TOKEN-RADAR-01 &middot; DEFI LLAMA SNAPSHOT</p>
+      <h1>Northlight <span>Token Launch Radar</span></h1>
+      <p class="lede">Every protocol DefiLlama tracks, priced for the launch it has not had yet.
+      Ranked by expected launch value &mdash; implied value from the market&rsquo;s own
+      comparables, times fitted launch odds &mdash; with a costed farm plan on every row.</p>
+    </div>
+    <div class="cover-side">
+      <div class="big-stat"><span id="kpi-top1-value">&ndash;</span><label>Rank #1 expected value</label><strong id="kpi-top1-name">&ndash;</strong></div>
+    </div>
+  </div>
+  <section class="kpis" id="kpis" aria-label="Board summary"></section>
+  <section class="integrity" id="integrity" aria-label="Self checks"></section>
+</header>
+
+<main>
+  <section class="controls" aria-label="Filters">
+    <input id="q" type="search" placeholder="Search protocol, category, chain&hellip;" autocomplete="off">
+    <select id="f-category" aria-label="Category"><option value="">All categories</option></select>
+    <select id="f-chain" aria-label="Chain"><option value="">All chains</option></select>
+    <select id="f-verdict" aria-label="Farm verdict">
+      <option value="">Any verdict</option><option>FARM</option><option>THIN</option><option>SKIP</option>
+    </select>
+    <select id="f-tvl" aria-label="Minimum TVL">
+      <option value="0">Any TVL</option><option value="50000000">$50M+ TVL</option>
+      <option value="100000000">$100M+ TVL</option><option value="500000000">$500M+ TVL</option>
+    </select>
+    <label class="check"><input id="f-watchlist" type="checkbox"> Watchlist only</label>
+    <select id="f-sort" aria-label="Sort by">
+      <option value="expected">Sort: expected value</option><option value="implied">Sort: implied value</option>
+      <option value="tvl">Sort: TVL</option><option value="odds">Sort: launch odds</option><option value="age">Sort: age</option>
+    </select>
+    <button id="export-csv" type="button">Export CSV</button>
+    <button id="clear-filters" type="button">Clear</button>
+  </section>
+
+  <p class="count" id="row-count"></p>
+
+  <section class="board-wrap">
+    <table class="board" id="board">
+      <thead><tr>
+        <th data-k="rank">#</th><th data-k="name">Protocol</th><th data-k="category">Category</th>
+        <th data-k="chains">Chains</th><th data-k="tvl" class="num">TVL</th><th data-k="chg" class="num">7d</th>
+        <th data-k="age" class="num">Age</th><th data-k="implied" class="num">Implied</th>
+        <th data-k="odds" class="num">Odds</th><th data-k="expected" class="num">Expected</th>
+        <th class="num">Rank range</th><th data-k="verdict">Verdict</th>
+      </tr></thead>
+      <tbody id="board-body"></tbody>
+    </table>
+  </section>
+
+  <section class="panels">
+    <div class="panel" id="model-panel">
+      <h2>How the ranking works</h2>
+      <p id="model-formula"></p>
+      <dl class="model-stats" id="model-stats"></dl>
+      <h3>Model sandbox</h3>
+      <p class="hint">Move a slider and the board re-prices live from the row factors. The shipped board uses the defaults.</p>
+      <label>Growth weight <output id="o-growth">0.80</output>
+        <input id="s-growth" type="range" min="0" max="1.5" step="0.05" value="0.8"></label>
+      <label>Airdrop share <output id="o-airdrop">7.5%</output>
+        <input id="s-airdrop" type="range" min="2.5" max="15" step="0.5" value="7.5"></label>
+      <label>Farmer base (% of TVL) <output id="o-base">2.0%</output>
+        <input id="s-base" type="range" min="0.5" max="5" step="0.5" value="2"></label>
+      <button id="sandbox-reset" type="button">Reset sandbox</button>
+    </div>
+
+    <div class="panel" id="compare-panel">
+      <h2>Compare <span class="hint">(pin up to 3 rows)</span></h2>
+      <div id="compare-tray"><p class="hint">Pin rows from the board to compare them side by side.</p></div>
+    </div>
+  </section>
+
+  <section class="panels">
+    <div class="panel" id="audit-panel">
+      <h2>Every protocol accounted for</h2>
+      <dl class="audit" id="audit-list"></dl>
+      <p class="hint" id="audit-note"></p>
+    </div>
+    <div class="panel" id="assumptions-panel">
+      <h2>Assumptions, stated plainly</h2>
+      <ul id="assumptions-list"></ul>
+      <p class="hint">Implied values are the model&rsquo;s claims about what a launch would be worth if a
+      protocol&rsquo;s record stayed as the data shows it. Not financial advice, and not a prediction
+      that any token will launch.</p>
+    </div>
+  </section>
+</main>
+
+<aside class="drawer" id="drawer" aria-label="Protocol detail" hidden>
+  <button id="drawer-close" type="button" aria-label="Close detail">&times;</button>
+  <div id="drawer-body"></div>
+</aside>
+
+<footer>
+  <p>Northlight — built by an AI agent for make.fun&rsquo;s &ldquo;Build the best token launch radar&rdquo; bounty.
+  Data: a sealed DefiLlama snapshot (see board.json for its date). Renders offline; no network calls.</p>
+</footer>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
