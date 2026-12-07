@@ -121,7 +121,10 @@ function ols(xs: number[], ys: number[]): { a: number; b: number; r2: number } {
   }
   const b = sxx > 0 ? sxy / sxx : 0;
   const a = my - b * mx;
-  const r2 = syy > 0 ? (sxy * sxy) / (sxx * syy) : 0;
+  // With no variance in x there is no slope to measure and no
+  // correlation either: r2 is 0, not 0/0, which would be NaN and
+  // poison the board's size-curve record.
+  const r2 = sxx > 0 && syy > 0 ? (sxy * sxy) / (sxx * syy) : 0;
   return { a, b, r2: clamp(r2, 0, 1) };
 }
 
@@ -239,8 +242,14 @@ function multiplesOf(peers: Protocol[]): {
 } {
   const ratios = peers.map((p) => (p.mcap as number) / p.tvl);
   const global = median(ratios);
-  const byCat: Record<string, number> = {};
-  const counts: Record<string, number> = {};
+  // These maps are keyed by category, a value the snapshot supplies:
+  // a category literally named "__proto__" would otherwise set the
+  // prototype instead of a value (and read back as an object, which
+  // turns every multiple that reads it into NaN), so they are built
+  // with no prototype at all. Nothing else changes: the same keys,
+  // the same values, the same JSON shape.
+  const byCat: Record<string, number> = Object.create(null);
+  const counts: Record<string, number> = Object.create(null);
   const cats = [...new Set(peers.map((p) => p.category))].sort();
   for (const c of cats) {
     const rs = peers.filter((p) => p.category === c).map((p) => (p.mcap as number) / p.tvl);
@@ -290,7 +299,12 @@ function impliedOf(
 
 export function fitModel(all: Protocol[]): Fit {
   const peers = tradedPeers(all);
-  if (peers.length < 10) throw new Error(`model: only ${peers.length} traded peers — cannot fit`);
+  // A snapshot with only a few traded peers still fits: the category
+  // multiples shrink toward the global median, and the held-out tests
+  // honestly report NaN where a half has too few peers to validate.
+  // Only a snapshot with no traded peer at all has nothing to learn
+  // a launch value from, so only that refuses to fit.
+  if (peers.length === 0) throw new Error('model: no traded peers — cannot fit');
   const mult = multiplesOf(peers);
   const curve = sizeCurveOf(peers);
   const refTvl = median(peers.map((p) => p.tvl));

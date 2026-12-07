@@ -93,11 +93,13 @@ function main(): void {
   console.log(`${TITLE}: snapshot holds ${raw.length} protocols, dated ${snapshotIso.slice(0, 10)}`);
 
   // Rankable set, with the TVL floor lowered only if the snapshot
-  // yields fewer than 100 rankable rows at its own floor.
+  // yields fewer than 100 rankable rows at its own floor — down to
+  // zero, so a small snapshot still boards instead of refusing, while
+  // a snapshot the size of the sealed one never leaves its own floor.
   let floor = TVL_FLOOR;
   let all: Protocol[] = [];
   let rankable: Protocol[] = [];
-  for (const f of [TVL_FLOOR, 2_000_000, 1_000_000]) {
+  for (const f of [TVL_FLOOR, 2_000_000, 1_000_000, 500_000, 100_000, 0]) {
     floor = f;
     all = raw
       .map((p) => {

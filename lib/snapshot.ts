@@ -132,7 +132,10 @@ function cleanChains(p: RawProtocol): string[] {
 
 /** Parse the snapshot file's JSON into raw protocol records. */
 export function parseSnapshot(text: string): RawProtocol[] {
-  const data: unknown = JSON.parse(text);
+  // A snapshot file may carry a UTF-8 byte-order mark: JSON.parse
+  // rejects it outright, so strip one first. A file without one is
+  // unchanged, and the parse below still refuses anything malformed.
+  const data: unknown = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   if (Array.isArray(data)) return data as RawProtocol[];
   if (data !== null && typeof data === 'object') {
     const obj = data as Record<string, unknown>;
