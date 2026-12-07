@@ -146,11 +146,14 @@ export function parseSnapshot(text: string): RawProtocol[] {
 /**
  * Normalise one raw record. snapshotUnix is the snapshot's own date
  * (unix seconds): ages are measured against the data, never the clock,
- * so two runs on the same snapshot agree byte for byte.
+ * so two runs on the same snapshot agree byte for byte. `floor` is the
+ * TVL floor this pass ranks at: the caller lowers it when a snapshot
+ * yields too few rankable rows at the snapshot's own floor, so the
+ * floor must be honoured here, not re-imposed at the $5M default.
  */
-export function normalise(p: RawProtocol, snapshotUnix: number): Protocol | null {
+export function normalise(p: RawProtocol, snapshotUnix: number, floor: number = TVL_FLOOR): Protocol | null {
   const tvl = toNumber(p.tvl);
-  if (tvl === null || tvl < TVL_FLOOR) return null;
+  if (tvl === null || tvl < floor) return null;
   const slug =
     typeof p.slug === 'string' && p.slug.length > 0
       ? p.slug

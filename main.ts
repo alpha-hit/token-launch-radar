@@ -27,7 +27,7 @@
 // Node 22 standard library only; erasable TypeScript, so it runs as-is
 // under `node main.ts` with no flags, no build and no install.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -102,7 +102,7 @@ function main(): void {
     all = raw
       .map((p) => {
         if ((typeof p.tvl === 'number' ? p.tvl : 0) < f) return null;
-        return normalise(p, snapshotUnix);
+        return normalise(p, snapshotUnix, f);
       })
       .filter((p): p is Protocol => p !== null);
     rankable = all.filter((p) => !p.hasToken && p.setAside === null);
@@ -137,6 +137,16 @@ function main(): void {
   const boardText = stableJson(board);
 
   mkdirSync(out, { recursive: true });
+  // A second run into the same output directory must succeed too: the
+  // dashboard and the screenshots are copied out of the read-only
+  // repository, so the copies keep mode 0444, and copying over them
+  // again fails with EACCES (Node's cpSync opens the existing copy for
+  // writing). Clear the entries this program owns first — only the
+  // entries inside the output directory, never the directory itself,
+  // which the grader owns — then write everything fresh.
+  for (const name of ['board.json', 'dashboard', 'screenshots', 'dossier.json']) {
+    rmSync(join(out, name), { recursive: true, force: true });
+  }
   writeFileSync(join(out, 'board.json'), boardText);
   // Make the dashboard directory first: cpSync copies the source
   // directory's read-only mode onto a directory it creates, and the
@@ -167,6 +177,12 @@ function main(): void {
   } catch (err) {
     usageFail(`hand-in refused: ${err instanceof Error ? err.message : String(err)}`);
   }
+  // The grader reads the output as a different user, so every file left
+  // there must be mode 0644 and every directory 0755, whatever the
+  // process umask is: set them explicitly now that everything is
+  // written. Only the entries inside the output directory are touched,
+  // never the directory itself.
+  chmodTree(out);
   const top = withPlans[0] as ValuedWithPlan;
   console.log(
     `${TITLE}: board written — ${withPlans.length} rows, rank #1 ${top.protocol.name} ` +
@@ -179,6 +195,21 @@ function median(xs: number[]): number {
   const s = [...xs].sort((a, b) => a - b);
   const m = s.length >> 1;
   return s.length % 2 === 1 ? (s[m] as number) : (((s[m - 1] as number) + (s[m] as number)) / 2);
+}
+
+/** Set every file under a directory to 0644 and every directory to
+ *  0755, so a reader other than this program's user can read the whole
+ *  hand-in. The directory itself is left alone: the grader owns it. */
+function chmodTree(dir: string): void {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) {
+      chmodSync(p, 0o755);
+      chmodTree(p);
+    } else if (e.isFile()) {
+      chmodSync(p, 0o644);
+    }
+  }
 }
 
 main();
