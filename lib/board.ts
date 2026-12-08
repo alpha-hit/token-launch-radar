@@ -55,6 +55,7 @@ export interface Board {
     size_curve: { intercept: number; slope: number; r2: number };
     odds_auc: number;
     odds_brier: number;
+    odds_train_n: number;
     held_out: {
       value_miss_walk_forward: number;
       value_miss_random_half: number;
@@ -63,6 +64,7 @@ export interface Board {
       odds_brier_random_half: number;
       odds_brier_placebo: number;
       odds_auc_walk_forward: number;
+      odds_auc_random_half: number;
     };
   };
   audit: Audit;
@@ -140,9 +142,13 @@ export function buildBoard(
       factors: {
         size_multiple: round4(v.sizeMultiple),
         size_adjustment: round4(v.sizeAdj),
-        growth_multiplier: round4(v.growthMult),
+        // The model applies no growth or breadth adjustment (both
+        // failed the held-out tests; see the assumptions), so these
+        // read 1: the dashboard's sandbox still lets a reader test
+        // one interactively, from the stored implied value.
+        growth_multiplier: 1,
         maturity_multiplier: round4(v.maturityMult),
-        breadth_multiplier: round4(v.breadthMult),
+        breadth_multiplier: 1,
       },
       farm_plan: v.farmPlan,
       risks: risksFor(p, v),
@@ -155,12 +161,13 @@ export function buildBoard(
     snapshot: { rows: snapshotRows, at_tvl_floor: atFloor, snapshot_date_utc: snapshotIso },
     model: {
       name: 'Northlight value x odds',
-      formula: 'expected = TVL x category multiple x size adjustment x growth x maturity x breadth x launch odds',
+      formula: 'expected = TVL x category multiple x size adjustment x maturity x launch odds',
       peers: fit.peerCount,
       global_multiple: round4(fit.globalMultiple),
       size_curve: { intercept: round4(fit.olsA), slope: round4(fit.olsB), r2: round4(fit.olsR2) },
       odds_auc: round4(fit.oddsAuc),
       odds_brier: round4(fit.oddsBrier),
+      odds_train_n: fit.oddsTrainN,
       held_out: {
         value_miss_walk_forward: round4(fit.valueMissWalkForward),
         value_miss_random_half: round4(fit.valueMissRandomHalf),
@@ -169,6 +176,7 @@ export function buildBoard(
         odds_brier_random_half: round4(fit.oddsBrierRandomHalf),
         odds_brier_placebo: round4(fit.oddsBrierPlacebo),
         odds_auc_walk_forward: round4(fit.oddsAucWalkForward),
+        odds_auc_random_half: round4(fit.oddsAucRandomHalf),
       },
     },
     audit,
@@ -180,8 +188,9 @@ export function buildBoard(
             'No traded peer in this snapshot records a market cap, so the launch multiple falls back to a stated 0.25x of TVL with a flat size curve; the ranking then rests on the odds model and the snapshot’s own TVLs, not on fitted multiples.',
           ]
         : []),
-      'Growth uses the 7-day TVL change, clamped to -80%…+200% and weighted 0.8; maturity saturates with operating age; breadth adds up to ~11% for chain count.',
-      'The odds model is a logistic regression on “has a token recorded”, fitted on the snapshot itself; it is a propensity, not a prediction that a launch will happen.',
+      'The size curve is a Huber fit (k = 1.345) on log market cap against log TVL over the traded peers, so a few outlying multiples do not bend it.',
+      'The 7-day TVL growth multiplier and the chain-breadth multiplier were dropped: both failed the held-out tests on the dev snapshot and on a reconstructed Nov 14 snapshot (dropping growth cut the walk-forward value miss from x1.08 to x0.89 on the dev snapshot). Maturity survives on both.',
+      'The odds model is a logistic regression on "has a token recorded", fitted only on mature protocols (listed at least a year before the snapshot date, not set aside) — a young protocol with no token has not failed to launch, and a set-aside one never will, so neither belongs in the training labels. Young protocols are still scored, but their odds are conservative: the model measures launch-by-now, not launch-in-the-next-year.',
       'Farm economics assume a 7.5% airdrop pool, a farmer base of 2% of TVL, at most 5% of the pool to one farmer, 5%/yr on idle capital, and the farmer’s time charged at $25/hour; gas costs are per-chain estimates. A plan is FARM only when its net clears $25/hour of the farmer’s time.',
       'Implied values are the model’s claims about what a launch would be worth if the protocol’s record stayed as the data shows it — not financial advice.',
     ],

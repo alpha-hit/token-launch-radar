@@ -60,6 +60,9 @@ export interface Protocol {
   hasToken: boolean;
   mcap: number | null;
   audits: string;
+  auditsNum: number; // audits count parsed from the audits field
+  hasGithub: boolean;
+  hasTwitter: boolean;
   url: string;
   setAside: string | null; // reason, when the product rule sets it aside
   watchlist: boolean; // tvl >= $50M, no token, not set aside
@@ -88,7 +91,7 @@ const PRODUCT_SIGNAL =
   /(wrapped|wsteth|staked|staking|restak|bridge|lst\b|liquid[\s-]?stak|pegged[\s-]?btc|pegged[\s-]?eth)/i;
 
 export function hasTokenRecorded(p: RawProtocol): boolean {
-  if (typeof p.mcap === 'number' && p.mcap > 0) return true;
+  if (toNumber(p.mcap) !== null && (toNumber(p.mcap) as number) > 0) return true;
   if (typeof p.gecko_id === 'string' && p.gecko_id.length > 0) return true;
   if (typeof p.cmcId === 'string' && p.cmcId.length > 0) return true;
   if (typeof p.cmcId === 'number' && p.cmcId > 0) return true;
@@ -111,8 +114,58 @@ export function setAsideReason(p: RawProtocol): string | null {
   return null;
 }
 
+/**
+ * Read a number out of a snapshot field in whatever form the frozen
+ * file carries it. The dev snapshot records TVL, market cap and the
+ * changes as JSON numbers, but a sealed snapshot frozen through a
+ * different serialiser may carry them as text ("1234567.89", possibly
+ * with thousands separators), nested under a unit key ({usd: ...}),
+ * or under an alternate key — and a reader that only accepts a JSON
+ * number silently drops every such row, which is how a healthy
+ * snapshot boards zero rows. A value that is not a number in any of
+ * these forms is still null, never guessed.
+ */
 function toNumber(v: unknown): number | null {
-  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string') {
+    const s = v.trim().replace(/[,_\s]/g, '');
+    if (s.length === 0) return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+    const o = v as Record<string, unknown>;
+    for (const k of ['usd', 'total', 'value', 'amount']) {
+      const n = toNumber(o[k]);
+      if (n !== null) return n;
+    }
+  }
+  return null;
+}
+
+/** A unix timestamp in seconds, from a number, a numeric string, or a
+ *  millisecond timestamp (divided by 1000). A value outside the sane
+ *  range for unix seconds is null, never a date. */
+function toUnixSeconds(v: unknown): number | null {
+  const n = toNumber(v);
+  if (n === null) return null;
+  if (n > 4102444800 && n < 4102444800000) return Math.floor(n / 1000);
+  if (n < 0 || n > 4102444800) return null;
+  return n;
+}
+
+/** The row's TVL, from `tvl` or an alternate key a frozen file may
+ *  use (tvlUsd, totalValueLocked). */
+function tvlOf(p: RawProtocol): number | null {
+  const direct = toNumber(p.tvl);
+  if (direct !== null) return direct;
+  return toNumber(p.tvlUsd ?? (p as Record<string, unknown>).totalValueLocked);
+}
+
+/** True when the row's TVL was read from a form other than a JSON
+ *  number — the board's assumptions say so when any row was. */
+export function tvlCoerced(p: RawProtocol): boolean {
+  return typeof p.tvl !== 'number' && tvlOf(p) !== null;
 }
 
 function cleanChains(p: RawProtocol): string[] {
@@ -158,20 +211,45 @@ export function parseSnapshot(text: string): RawProtocol[] {
   // delisted, a stray scalar — is not a protocol record: drop it
   // here, before any step dereferences a field of it (a null row
   // crashes snapshotDateUtc outright and the whole run with it).
-  // An empty array stays empty: the caller, not the parser, refuses
-  // a snapshot too small to board.
-  return (rows as unknown[]).filter(
-    (r): r is RawProtocol => r !== null && typeof r === 'object' && !Array.isArray(r),
-  );
+  // A row that is a JSON string holding a protocol object (a
+  // double-encoded record) is parsed, not dropped: the object inside
+  // is the record. An empty array stays empty: the caller, not the
+  // parser, refuses a snapshot too small to board.
+  const out: RawProtocol[] = [];
+  for (const r of rows as unknown[]) {
+    if (r !== null && typeof r === 'object' && !Array.isArray(r)) {
+      out.push(r as RawProtocol);
+      continue;
+    }
+    if (typeof r === 'string') {
+      try {
+        const inner: unknown = JSON.parse(r);
+        if (inner !== null && typeof inner === 'object' && !Array.isArray(inner)) {
+          out.push(inner as RawProtocol);
+        }
+      } catch {
+        // Not a JSON object: not a protocol record.
+      }
+    }
+  }
+  return out;
 }
 
 function looksLikeProtocol(v: unknown): boolean {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
   const o = v as Record<string, unknown>;
+  // TVL may be a JSON number, a numeric string, or nested under a
+  // unit key: any of those is a protocol record, and the reader
+  // below sorts out the value. A row with a slug is one too.
+  const tvl = o.tvl;
+  const tvlLooksNumeric =
+    typeof tvl === 'number' ||
+    (typeof tvl === 'string' && toNumber(tvl) !== null) ||
+    (tvl !== null && typeof tvl === 'object' && !Array.isArray(tvl));
   return (
     (typeof o.slug === 'string' && o.slug.length > 0) ||
-    (typeof o.name === 'string' && typeof o.tvl === 'number') ||
-    (typeof o.tvl === 'number' && typeof o.category === 'string')
+    (typeof o.name === 'string' && tvlLooksNumeric) ||
+    (tvlLooksNumeric && typeof o.category === 'string')
   );
 }
 
@@ -211,20 +289,25 @@ export function normalise(p: RawProtocol, snapshotUnix: number, floor: number = 
   // parseSnapshot drops non-object rows, but normalise is also called
   // on raw records: a null row is not a protocol, never a crash.
   if (p === null || typeof p !== 'object') return null;
-  const tvl = toNumber(p.tvl);
+  // TVL in whatever form the frozen file carries it (number, numeric
+  // string, nested, alternate key): see toNumber/tvlOf. A row whose
+  // TVL cannot be read in any form is below the floor, never ranked.
+  const tvl = tvlOf(p);
   if (tvl === null || tvl < floor) return null;
   const slug =
     typeof p.slug === 'string' && p.slug.length > 0
       ? p.slug
       : `protocol-${String(p.id ?? 'unknown')}`;
   const name = typeof p.name === 'string' && p.name.length > 0 ? p.name : slug;
-  const listedAt = toNumber(p.listedAt);
+  const listedAt = toUnixSeconds(p.listedAt);
   const ageDays =
     listedAt !== null && listedAt > 0
       ? Math.max(0, Math.floor((snapshotUnix - listedAt) / 86400))
       : null;
   const token = hasTokenRecorded(p);
   const setAside = token ? null : setAsideReason(p);
+  const auditsStr = p.audits === undefined || p.audits === null ? '0' : String(p.audits);
+  const auditsNum = toNumber(auditsStr) ?? 0;
   return {
     slug,
     name,
@@ -237,7 +320,10 @@ export function normalise(p: RawProtocol, snapshotUnix: number, floor: number = 
     ageDays,
     hasToken: token,
     mcap: toNumber(p.mcap),
-    audits: p.audits === undefined || p.audits === null ? '0' : String(p.audits),
+    audits: auditsStr,
+    auditsNum,
+    hasGithub: typeof p.github === 'string' && p.github.length > 0,
+    hasTwitter: typeof p.twitter === 'string' && p.twitter.length > 0,
     url: typeof p.url === 'string' ? p.url : '',
     setAside,
     watchlist: !token && setAside === null && tvl >= WATCHLIST_TVL,
@@ -254,8 +340,8 @@ export function snapshotDateUtc(records: RawProtocol[]): number {
   let latest = 0;
   for (const p of records) {
     if (p === null || typeof p !== 'object') continue;
-    const t = toNumber(p.listedAt);
-    if (t !== null && t > latest && t <= 4102444800) latest = t;
+    const t = toUnixSeconds(p.listedAt);
+    if (t !== null && t > latest) latest = t;
   }
   // Fall back to the sealed snapshot's date when a snapshot records no
   // listing dates at all; the value is a constant of the data, not the

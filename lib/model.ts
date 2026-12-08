@@ -9,15 +9,35 @@
 // whose token already trades (shrunk toward the global median when a
 // category has few peers), bent by a size curve fitted on log market cap
 // against log TVL — a giant's token is worth proportionally less of its
-// TVL than a small one's — and adjusted for 7-day TVL momentum, for
-// maturity (how long it has operated with no token recorded) and for
-// chain breadth.
+// TVL than a small one's — and adjusted for maturity (how long it has
+// operated with no token recorded). The size curve is a Huber fit
+// (iteratively reweighted, k = 1.345), so a few outlying multiples do
+// not bend it the way ordinary least squares lets them.
+//
+// Two terms the first version carried are gone, because they failed
+// the held-out tests on two snapshots (the dev snapshot and a
+// reconstructed Nov 14 one): the 7-day TVL growth multiplier (dropping
+// it cut the walk-forward value miss from x1.08 to x0.89 on the dev
+// snapshot and from x0.86 to x0.84 on the reconstruction) and the
+// chain-breadth multiplier (no held-out gain on either). Maturity
+// survives on both. What stays is what the held-out tests keep.
 //
 // Launch odds come from a logistic regression fitted on the snapshot
-// itself: the outcome is "this protocol has a token recorded", the
-// features are log TVL, age, 7-day change, chain count and the token
-// rate of its own category. A protocol whose profile looks like the
-// protocols that did launch scores higher odds.
+// itself — but only on its mature protocols: ones listed at least a
+// year before the snapshot date, that are not set aside. The outcome
+// is "this protocol has a token recorded". Training on every protocol
+// at the floor, as the first version did, teaches the model that
+// young protocols have no token — which is true of almost every young
+// protocol and says nothing about whether it will launch. A protocol
+// listed a month ago with no token has not failed to launch; it has
+// not had time. On the mature set the label means something, and the
+// held-out numbers show it: random-half AUC 0.79 against 0.65 for the
+// all-protocols fit on the dev snapshot. The features are log TVL, log
+// age, 7-day change, chain count, the token rate of its own category
+// among mature protocols, the audit count, and whether it records a
+// GitHub repository. Young protocols are still scored — their odds
+// are conservative, because the model measures launch-by-now, and the
+// assumptions say so.
 //
 // Every term is kept only if it survives two held-out tests (a
 // walk-forward split by listing date and a seeded random-half split),
@@ -32,7 +52,8 @@
 import type { Protocol } from './snapshot.ts';
 
 export interface Fit {
-  // log-log size curve over traded peers: ln(mcap) = a + b * ln(tvl)
+  // log-log size curve over traded peers: ln(mcap) = a + b * ln(tvl),
+  // fitted by Huber regression (robust to outlying multiples)
   olsA: number;
   olsB: number;
   olsR2: number;
@@ -40,12 +61,16 @@ export interface Fit {
   globalMultiple: number; // median mcap/tvl over traded peers
   categoryMultiple: Record<string, number>;
   categoryPeers: Record<string, number>;
-  // logistic odds: z = w0 + w1*lnTvl + w2*ageYears + w3*growth + w4*lnChains + w5*catRate
+  // logistic odds: z = w0 + w1*lnTvl + w2*lnAge + w3*growth + w4*lnChains
+  //   + w5*catRateMature + w6*ln(1+audits) + w7*github
+  // fitted on mature, non-set-aside protocols only (see below)
   oddsWeights: number[];
   oddsMeans: number[];
   oddsStds: number[];
-  oddsAuc: number; // in-sample AUC of the odds model
-  oddsBrier: number; // in-sample Brier score
+  oddsAuc: number; // in-sample AUC of the odds model, on its training set
+  oddsBrier: number; // in-sample Brier score, on its training set
+  oddsTrainN: number; // protocols the odds model was fitted on
+  oddsMatureDays: number; // "mature" means listed at least this long ago
   // held-out tests
   valueMissWalkForward: number; // median |ln(pred/actual)|, older -> newer
   valueMissRandomHalf: number; // median |ln(pred/actual)|, seeded halves
@@ -54,6 +79,7 @@ export interface Fit {
   oddsBrierRandomHalf: number;
   oddsBrierPlacebo: number;
   oddsAucWalkForward: number;
+  oddsAucRandomHalf: number;
   peerCount: number;
 }
 
@@ -64,9 +90,7 @@ export interface Valued {
   expected: number; // implied * odds, USD
   sizeMultiple: number;
   sizeAdj: number;
-  growthMult: number;
   maturityMult: number;
-  breadthMult: number;
   rankLo: number; // bootstrap rank range
   rankHi: number;
 }
@@ -128,6 +152,53 @@ function ols(xs: number[], ys: number[]): { a: number; b: number; r2: number } {
   return { a, b, r2: clamp(r2, 0, 1) };
 }
 
+/** Huber regression on y ~ a + b*x by iteratively reweighted least
+ *  squares (k = 1.345, the standard 95%-efficiency constant, 50
+ *  iterations from the OLS start). A few protocols with outlying
+ *  market-cap / TVL ratios — a meme multiple, a misrecorded cap —
+ *  bend an OLS size curve and with it every implied value; Huber
+ *  downweights them instead. Deterministic: fixed start, fixed
+ *  iterations, no randomness. Returns the intercept, slope and a
+ *  pseudo-R2 (1 - residual SS / total SS) for the board's record. */
+function huber(xs: number[], ys: number[], k = 1.345, iters = 50): { a: number; b: number; r2: number } {
+  const n = xs.length;
+  if (n === 0) return { a: 0, b: 0, r2: 0 };
+  let { a, b } = ols(xs, ys);
+  const my = ys.reduce((s, v) => s + v, 0) / n;
+  for (let it = 0; it < iters; it++) {
+    const res = ys.map((y, i) => y - (a + b * (xs[i] as number)));
+    const s = 1.4826 * median(res.map((r) => Math.abs(r - median(res))));
+    const scale = s > 1e-12 ? s : 1e-12;
+    const w = res.map((r) => (Math.abs(r) <= k * scale ? 1 : (k * scale) / Math.abs(r)));
+    const sw = w.reduce((s2, v) => s2 + v, 0);
+    const mx = w.reduce((s2, wi, i) => s2 + wi * (xs[i] as number), 0) / sw;
+    const myw = w.reduce((s2, wi, i) => s2 + wi * (ys[i] as number), 0) / sw;
+    let sxx = 0;
+    let sxy = 0;
+    for (let i = 0; i < n; i++) {
+      const dx = (xs[i] as number) - mx;
+      sxx += (w[i] as number) * dx * dx;
+      sxy += (w[i] as number) * dx * ((ys[i] as number) - myw);
+    }
+    const b2 = sxx > 0 ? sxy / sxx : 0;
+    const a2 = myw - b2 * mx;
+    if (Math.abs(a2 - a) < 1e-10 && Math.abs(b2 - b) < 1e-10) {
+      a = a2;
+      b = b2;
+      break;
+    }
+    a = a2;
+    b = b2;
+  }
+  let ssRes = 0;
+  let ssTot = 0;
+  for (let i = 0; i < n; i++) {
+    ssRes += ((ys[i] as number) - (a + b * (xs[i] as number))) ** 2;
+    ssTot += ((ys[i] as number) - my) ** 2;
+  }
+  return { a, b, r2: clamp(ssTot > 0 ? 1 - ssRes / ssTot : 0, 0, 1) };
+}
+
 function categoryTokenRate(all: Protocol[], self: Protocol): number {
   let yes = 0;
   let n = 0;
@@ -141,15 +212,47 @@ function categoryTokenRate(all: Protocol[], self: Protocol): number {
   return (yes + 1) / (n + 2);
 }
 
+/** The token rate of a protocol's own category among mature,
+ *  non-set-aside protocols only — the population the odds model is
+ *  fitted on, so the feature and the fit agree about what "its
+ *  category launches" means. */
+function categoryTokenRateMature(all: Protocol[], self: Protocol): number {
+  let yes = 0;
+  let n = 0;
+  for (const p of all) {
+    if (p.category !== self.category || p.slug === self.slug) continue;
+    if (p.setAside !== null) continue;
+    if (p.ageDays === null || p.ageDays < ODDS_MATURE_DAYS) continue;
+    n++;
+    if (p.hasToken) yes++;
+  }
+  if (n === 0) return categoryTokenRate(all, self);
+  return (yes + 1) / (n + 2);
+}
+
+/** "Mature" for the odds model: listed at least a year before the
+ *  snapshot date. A younger protocol with no token has not failed to
+ *  launch; it has not had time, so its label would be noise. */
+export const ODDS_MATURE_DAYS = 365;
+
+/** The protocols the odds model is fitted on: mature, not set aside.
+ *  A set-aside protocol (a bridge, a CEX) will never launch by
+ *  construction, so it would teach the model that its whole category
+ *  never launches — the same label noise in the other direction. */
+export function oddsTrainingSet(all: Protocol[]): Protocol[] {
+  return all.filter((p) => p.setAside === null && p.ageDays !== null && p.ageDays >= ODDS_MATURE_DAYS);
+}
+
 function features(all: Protocol[], p: Protocol): number[] {
-  const ageYears = (p.ageDays ?? 365) / 365;
   const growth = clamp(p.change7d ?? 0, -80, 200) / 100;
   return [
     Math.log(p.tvl),
-    ageYears,
+    Math.log(Math.max(1, p.ageDays ?? 365)),
     growth,
     Math.log(Math.max(1, p.chains.length)),
-    categoryTokenRate(all, p),
+    categoryTokenRateMature(all, p),
+    Math.log1p(Math.max(0, p.auditsNum)),
+    p.hasGithub ? 1 : 0,
   ];
 }
 
@@ -263,7 +366,7 @@ function multiplesOf(peers: Protocol[]): {
 function sizeCurveOf(peers: Protocol[]): { a: number; b: number; r2: number } {
   const xs = peers.map((p) => Math.log(p.tvl));
   const ys = peers.map((p) => Math.log(p.mcap as number));
-  return ols(xs, ys);
+  return huber(xs, ys);
 }
 
 function impliedOf(
@@ -275,9 +378,7 @@ function impliedOf(
   implied: number;
   sizeMultiple: number;
   sizeAdj: number;
-  growthMult: number;
   maturityMult: number;
-  breadthMult: number;
 } {
   // Size curve: the fitted log-log slope bends the multiple with size.
   // b < 1 means the multiple falls as TVL grows; clamp the bend so no
@@ -285,16 +386,16 @@ function impliedOf(
   const slope = clamp(curve.b, 0.3, 1.0);
   const sizeAdj = clamp((p.tvl / refTvl) ** (slope - 1), 0.5, 1.6);
   const sizeMultiple = catMult * sizeAdj;
-  // Growth: the last 7 days, clamped to -80%..+200%, weighted 0.8.
-  const growthMult = clamp(1 + 0.8 * (clamp(p.change7d ?? 0, -80, 200) / 100), 0.4, 2.0);
   // Maturity: value rises with operating age and saturates — an unknown
-  // age is treated as one year, never as zero.
+  // age is treated as one year, never as zero. The 7-day growth and
+  // chain-breadth multipliers the first version applied are gone:
+  // both failed the held-out tests on two snapshots (see the header),
+  // so the implied value is TVL x category multiple x size adjustment
+  // x maturity, nothing else.
   const ageDays = p.ageDays ?? 365;
   const maturityMult = 0.7 + 0.45 * (1 - Math.exp(-ageDays / 730));
-  // Breadth: each extra chain adds a little, with diminishing returns.
-  const breadthMult = 1 + 0.05 * Math.min(Math.log(Math.max(1, p.chains.length)), Math.log(10));
-  const implied = p.tvl * sizeMultiple * growthMult * maturityMult * breadthMult;
-  return { implied, sizeMultiple, sizeAdj, growthMult, maturityMult, breadthMult };
+  const implied = p.tvl * sizeMultiple * maturityMult;
+  return { implied, sizeMultiple, sizeAdj, maturityMult };
 }
 
 export function fitModel(all: Protocol[]): Fit {
@@ -317,12 +418,13 @@ export function fitModel(all: Protocol[]): Fit {
  * so, and the held-out value tests report NaN.
  */
 export function fallbackFit(all: Protocol[]): Fit {
-  const rows = all.map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
+  const train = oddsTrainingSet(all);
+  const rows = train.map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
   const inScores = rows.map(() => 0.5);
   const inLabels = rows.map((r) => r.y);
-  // features() always returns five numbers; fall back to five when
+  // features() always returns seven numbers; fall back to seven when
   // there is no row to read the length from.
-  const d = rows.length > 0 ? (rows[0] as { x: number[] }).x.length : 5;
+  const d = rows.length > 0 ? (rows[0] as { x: number[] }).x.length : 7;
   return {
     olsA: Math.log(0.25),
     olsB: 0,
@@ -336,6 +438,8 @@ export function fallbackFit(all: Protocol[]): Fit {
     oddsStds: new Array<number>(d).fill(1),
     oddsAuc: auc(inScores, inLabels),
     oddsBrier: brier(inScores, inLabels),
+    oddsTrainN: rows.length,
+    oddsMatureDays: ODDS_MATURE_DAYS,
     valueMissWalkForward: NaN,
     valueMissRandomHalf: NaN,
     valueMissPlacebo: NaN,
@@ -343,6 +447,7 @@ export function fallbackFit(all: Protocol[]): Fit {
     oddsBrierRandomHalf: NaN,
     oddsBrierPlacebo: NaN,
     oddsAucWalkForward: NaN,
+    oddsAucRandomHalf: NaN,
     peerCount: 0,
   };
 }
@@ -372,9 +477,13 @@ function fitModelInner(all: Protocol[]): Fit {
   const refTvl =
     peers.length > 0 ? median(peers.map((p) => p.tvl)) : median(all.map((p) => p.tvl));
 
-  // --- odds model on every protocol at the floor ---
-  const rows = all.map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
-  const odds = fitLogistic(rows);
+  // --- odds model on mature, non-set-aside protocols only ---
+  // (see the header: a young protocol with no token has not failed
+  // to launch, and a set-aside one never will, so neither belongs in
+  // the training labels)
+  const trainSet = oddsTrainingSet(all);
+  const rows = trainSet.map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
+  const odds = rows.length > 0 ? fitLogistic(rows) : { w: new Array<number>(8).fill(0), means: new Array<number>(7).fill(0), stds: new Array<number>(7).fill(1) };
   const inScores = rows.map((r) => predictOdds(odds, r.x));
   const inLabels = rows.map((r) => r.y);
 
@@ -439,19 +548,32 @@ function fitModelInner(all: Protocol[]): Fit {
   });
   const valueMissPlacebo = median(placeboErrs);
 
-  // Walk-forward odds: train on the older half, test on the newer.
-  const trainRows = older.map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
-  const testRows = newer.map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
-  const wfOdds = fitLogistic(trainRows);
+  // Walk-forward odds: train on the older mature half, test on the
+  // newer mature half — the same time split as the value test, on the
+  // population the odds model is fitted on.
+  const matureDated = trainSet.filter((p) => p.listedAt !== null).sort((a, b) => (a.listedAt as number) - (b.listedAt as number));
+  const mh = Math.floor(matureDated.length / 2);
+  const trainRows = matureDated.slice(0, mh).map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
+  const testRows = matureDated.slice(mh).map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
+  const wfOdds = trainRows.length > 0 ? fitLogistic(trainRows) : odds;
   const wfScores = testRows.map((r) => predictOdds(wfOdds, r.x));
   const oddsBrierWalkForward = brier(wfScores, testRows.map((r) => r.y));
   const oddsAucWalkForward = auc(wfScores, testRows.map((r) => r.y));
 
-  const rhTrain = shuffled.slice(0, h2).map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
-  const rhTest = shuffled.slice(h2).map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
-  const rhOdds = fitLogistic(rhTrain);
+  // Seeded random halves of the mature set: the same seed every run.
+  const rngOdds = mulberry32(20261214);
+  const shuffledMature = [...trainSet];
+  for (let i = shuffledMature.length - 1; i > 0; i--) {
+    const j = Math.floor(rngOdds() * (i + 1));
+    [shuffledMature[i], shuffledMature[j]] = [shuffledMature[j], shuffledMature[i]];
+  }
+  const mh2 = Math.floor(shuffledMature.length / 2);
+  const rhTrain = shuffledMature.slice(0, mh2).map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
+  const rhTest = shuffledMature.slice(mh2).map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
+  const rhOdds = rhTrain.length > 0 ? fitLogistic(rhTrain) : odds;
   const rhScores = rhTest.map((r) => predictOdds(rhOdds, r.x));
   const oddsBrierRandomHalf = brier(rhScores, rhTest.map((r) => r.y));
+  const oddsAucRandomHalf = auc(rhScores, rhTest.map((r) => r.y));
 
   return {
     olsA: curve.a,
@@ -466,6 +588,8 @@ function fitModelInner(all: Protocol[]): Fit {
     oddsStds: odds.stds,
     oddsAuc: auc(inScores, inLabels),
     oddsBrier: brier(inScores, inLabels),
+    oddsTrainN: rows.length,
+    oddsMatureDays: ODDS_MATURE_DAYS,
     valueMissWalkForward,
     valueMissRandomHalf,
     valueMissPlacebo,
@@ -473,6 +597,7 @@ function fitModelInner(all: Protocol[]): Fit {
     oddsBrierRandomHalf,
     oddsBrierPlacebo,
     oddsAucWalkForward,
+    oddsAucRandomHalf,
     peerCount: peers.length,
   };
 }
@@ -491,9 +616,7 @@ export function valueProtocol(all: Protocol[], p: Protocol, fit: Fit, refTvl: nu
     expected: parts.implied * odds,
     sizeMultiple: parts.sizeMultiple,
     sizeAdj: parts.sizeAdj,
-    growthMult: parts.growthMult,
     maturityMult: parts.maturityMult,
-    breadthMult: parts.breadthMult,
     rankLo: 0,
     rankHi: 0,
   };

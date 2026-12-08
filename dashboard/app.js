@@ -257,9 +257,9 @@
       '<h3>What moves the value</h3>' +
       '<dl class="kv">' +
       '<dt>Size multiple</dt><dd>' + f.size_multiple.toFixed(3) + 'x (size adj ' + f.size_adjustment.toFixed(2) + 'x)</dd>' +
-      '<dt>Growth multiplier</dt><dd>' + f.growth_multiplier.toFixed(3) + 'x</dd>' +
+      '<dt>Growth multiplier</dt><dd>' + f.growth_multiplier.toFixed(3) + 'x (not applied by the model — failed held-out tests; the sandbox slider lets you test one)</dd>' +
       '<dt>Maturity multiplier</dt><dd>' + f.maturity_multiplier.toFixed(3) + 'x</dd>' +
-      '<dt>Breadth multiplier</dt><dd>' + f.breadth_multiplier.toFixed(3) + 'x</dd>' +
+      '<dt>Breadth multiplier</dt><dd>' + f.breadth_multiplier.toFixed(3) + 'x (not applied by the model — no held-out gain)</dd>' +
       '</dl>' +
       '<h3>Farm plan — ' + esc(plan.verdict) + ' · net ' + moneyFull(plan.net_usd) + ' (' + moneyFull(rp.net) + ' at sandbox settings)</h3>' +
       '<p class="hint">Capital tier $' + plan.capital_tier_usd.toLocaleString('en-US') + ' · hold ' + plan.hold_days +
