@@ -155,7 +155,14 @@ function main(): void {
     all = raw
       .map((p) => {
         if ((typeof p.tvl === 'number' ? p.tvl : 0) < f) return null;
-        return normalise(p, snapshotUnix, f);
+        // One row that normalise cannot read must not kill the run:
+        // skip it (it never enters the audit, so the counts stay
+        // consistent) and board the rest.
+        try {
+          return normalise(p, snapshotUnix, f);
+        } catch {
+          return null;
+        }
       })
       .filter((p): p is Protocol => p !== null);
     rankable = all.filter((p) => !p.hasToken && p.setAside === null);

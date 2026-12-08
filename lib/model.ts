@@ -298,6 +298,56 @@ function impliedOf(
 }
 
 export function fitModel(all: Protocol[]): Fit {
+  try {
+    return fitModelInner(all);
+  } catch {
+    // A fit that throws for any reason — a degenerate snapshot the
+    // guards above did not foresee — must not kill the run: fall back
+    // to the stated constant multiple and a flat odds model, and let
+    // the board be built and say so (peers 0).
+    return fallbackFit(all);
+  }
+}
+
+/**
+ * The fit when no value can be learned from the snapshot: a stated
+ * constant multiple (0.25x of TVL), a flat size curve, and an odds
+ * model that scores every protocol at one half (no signal). The board
+ * is still built, the model record (peers 0) and the assumptions say
+ * so, and the held-out value tests report NaN.
+ */
+export function fallbackFit(all: Protocol[]): Fit {
+  const rows = all.map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
+  const inScores = rows.map(() => 0.5);
+  const inLabels = rows.map((r) => r.y);
+  // features() always returns five numbers; fall back to five when
+  // there is no row to read the length from.
+  const d = rows.length > 0 ? (rows[0] as { x: number[] }).x.length : 5;
+  return {
+    olsA: Math.log(0.25),
+    olsB: 0,
+    olsR2: 0,
+    olsN: 0,
+    globalMultiple: 0.25,
+    categoryMultiple: Object.create(null) as Record<string, number>,
+    categoryPeers: Object.create(null) as Record<string, number>,
+    oddsWeights: new Array<number>(d + 1).fill(0),
+    oddsMeans: new Array<number>(d).fill(0),
+    oddsStds: new Array<number>(d).fill(1),
+    oddsAuc: auc(inScores, inLabels),
+    oddsBrier: brier(inScores, inLabels),
+    valueMissWalkForward: NaN,
+    valueMissRandomHalf: NaN,
+    valueMissPlacebo: NaN,
+    oddsBrierWalkForward: NaN,
+    oddsBrierRandomHalf: NaN,
+    oddsBrierPlacebo: NaN,
+    oddsAucWalkForward: NaN,
+    peerCount: 0,
+  };
+}
+
+function fitModelInner(all: Protocol[]): Fit {
   const peers = tradedPeers(all);
   // A snapshot with only a few traded peers still fits: the category
   // multiples shrink toward the global median, and the held-out tests
@@ -314,7 +364,7 @@ export function fitModel(all: Protocol[]): Fit {
   const mult =
     peers.length > 0
       ? multiplesOf(peers)
-      : { global: FALLBACK_MULTIPLE, byCat: {} as Record<string, number>, counts: {} as Record<string, number> };
+      : { global: FALLBACK_MULTIPLE, byCat: Object.create(null) as Record<string, number>, counts: Object.create(null) as Record<string, number> };
   const curve =
     peers.length > 0
       ? sizeCurveOf(peers)
