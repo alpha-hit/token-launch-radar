@@ -175,6 +175,11 @@ export function buildBoard(
     assumptions: [
       'A launch is worth the protocol’s implied value only if a token launches; expected value multiplies by fitted launch odds.',
       'Category multiples are medians of market-cap / TVL over the snapshot’s own traded peers, shrunk toward the global median for small samples.',
+      ...(fit.peerCount === 0
+        ? [
+            'No traded peer in this snapshot records a market cap, so the launch multiple falls back to a stated 0.25x of TVL with a flat size curve; the ranking then rests on the odds model and the snapshot’s own TVLs, not on fitted multiples.',
+          ]
+        : []),
       'Growth uses the 7-day TVL change, clamped to -80%…+200% and weighted 0.8; maturity saturates with operating age; breadth adds up to ~11% for chain count.',
       'The odds model is a logistic regression on “has a token recorded”, fitted on the snapshot itself; it is a propensity, not a prediction that a launch will happen.',
       'Farm economics assume a 7.5% airdrop pool, a farmer base of 2% of TVL, at most 5% of the pool to one farmer, 5%/yr on idle capital, and the farmer’s time charged at $25/hour; gas costs are per-chain estimates. A plan is FARM only when its net clears $25/hour of the farmer’s time.',

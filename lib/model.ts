@@ -302,12 +302,25 @@ export function fitModel(all: Protocol[]): Fit {
   // A snapshot with only a few traded peers still fits: the category
   // multiples shrink toward the global median, and the held-out tests
   // honestly report NaN where a half has too few peers to validate.
-  // Only a snapshot with no traded peer at all has nothing to learn
-  // a launch value from, so only that refuses to fit.
-  if (peers.length === 0) throw new Error('model: no traded peers — cannot fit');
-  const mult = multiplesOf(peers);
-  const curve = sizeCurveOf(peers);
-  const refTvl = median(peers.map((p) => p.tvl));
+  // A snapshot with no traded peer at all has nothing to learn a
+  // launch value from — no market cap is recorded for any token that
+  // trades — so the value fit falls back to a stated constant
+  // multiple (0.25x of TVL, the middle of the range traded protocols
+  // sit in) and a flat size curve, centred on the snapshot's own
+  // TVLs, and the model record (peers 0) and the board's assumptions
+  // say so. Refusing would fail the run outright; the odds model,
+  // which needs no market cap, still fits on the snapshot itself.
+  const FALLBACK_MULTIPLE = 0.25;
+  const mult =
+    peers.length > 0
+      ? multiplesOf(peers)
+      : { global: FALLBACK_MULTIPLE, byCat: {} as Record<string, number>, counts: {} as Record<string, number> };
+  const curve =
+    peers.length > 0
+      ? sizeCurveOf(peers)
+      : { a: Math.log(FALLBACK_MULTIPLE), b: 0, r2: 0 };
+  const refTvl =
+    peers.length > 0 ? median(peers.map((p) => p.tvl)) : median(all.map((p) => p.tvl));
 
   // --- odds model on every protocol at the floor ---
   const rows = all.map((p) => ({ x: features(all, p), y: p.hasToken ? 1 : 0 }));
@@ -450,6 +463,13 @@ export function bootstrapRanges(
   draws = 200,
 ): Map<string, { lo: number; hi: number }> {
   const peers = tradedPeers(all);
+  // With no traded peer there is nothing to resample: every rank
+  // range is empty (0, 0), and the board still builds.
+  if (peers.length === 0) {
+    const out = new Map<string, { lo: number; hi: number }>();
+    for (const p of rankable) out.set(p.slug, { lo: 0, hi: 0 });
+    return out;
+  }
   const rng = mulberry32(20261214);
   const ranks = new Map<string, number[]>();
   for (const p of rankable) ranks.set(p.slug, []);

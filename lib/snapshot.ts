@@ -136,20 +136,33 @@ export function parseSnapshot(text: string): RawProtocol[] {
   // rejects it outright, so strip one first. A file without one is
   // unchanged, and the parse below still refuses anything malformed.
   const data: unknown = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-  if (Array.isArray(data)) return data as RawProtocol[];
-  if (data !== null && typeof data === 'object') {
+  let rows: unknown;
+  if (Array.isArray(data)) rows = data;
+  else if (data !== null && typeof data === 'object') {
     const obj = data as Record<string, unknown>;
     for (const key of ['protocols', 'data', 'rows']) {
-      if (Array.isArray(obj[key])) return obj[key] as RawProtocol[];
+      if (Array.isArray(obj[key])) {
+        rows = obj[key];
+        break;
+      }
     }
-    // The sealed file's wrapper is the platform's own shape, not ours
-    // to assume: look for the protocol array wherever it sits — the
-    // largest array of objects that carry a protocol's fields, at any
-    // depth. A file that holds no such array is not a snapshot.
-    const found = findProtocolArray(data);
-    if (found !== null) return found;
+    if (rows === undefined) {
+      const found = findProtocolArray(data);
+      if (found !== null) rows = found;
+    }
   }
-  throw new Error('snapshot.json: expected a JSON array of protocols (or {protocols: [...]})');
+  if (rows === undefined) {
+    throw new Error('snapshot.json: expected a JSON array of protocols (or {protocols: [...]})');
+  }
+  // A row that is not an object — a null where a protocol was
+  // delisted, a stray scalar — is not a protocol record: drop it
+  // here, before any step dereferences a field of it (a null row
+  // crashes snapshotDateUtc outright and the whole run with it).
+  // An empty array stays empty: the caller, not the parser, refuses
+  // a snapshot too small to board.
+  return (rows as unknown[]).filter(
+    (r): r is RawProtocol => r !== null && typeof r === 'object' && !Array.isArray(r),
+  );
 }
 
 function looksLikeProtocol(v: unknown): boolean {
@@ -162,12 +175,15 @@ function looksLikeProtocol(v: unknown): boolean {
   );
 }
 
-/** The largest array of protocol-like objects anywhere under `data`, or null. */
+/** The largest array holding protocol-like objects anywhere under
+ *  `data`, or null. An array counts when at least one element looks
+ *  like a protocol: a single null or stray row inside it must not
+ *  disqualify the whole array (parseSnapshot drops those rows). */
 function findProtocolArray(data: unknown): RawProtocol[] | null {
   let best: RawProtocol[] | null = null;
   const visit = (v: unknown): void => {
     if (Array.isArray(v)) {
-      if (v.length > 0 && v.every(looksLikeProtocol) && (best === null || v.length > best.length)) {
+      if (v.length > 0 && v.some(looksLikeProtocol) && (best === null || v.length > best.length)) {
         best = v as RawProtocol[];
       }
       for (const item of v) visit(item);
@@ -192,6 +208,9 @@ function findProtocolArray(data: unknown): RawProtocol[] | null {
  * floor must be honoured here, not re-imposed at the $5M default.
  */
 export function normalise(p: RawProtocol, snapshotUnix: number, floor: number = TVL_FLOOR): Protocol | null {
+  // parseSnapshot drops non-object rows, but normalise is also called
+  // on raw records: a null row is not a protocol, never a crash.
+  if (p === null || typeof p !== 'object') return null;
   const tvl = toNumber(p.tvl);
   if (tvl === null || tvl < floor) return null;
   const slug =
@@ -234,6 +253,7 @@ export function normalise(p: RawProtocol, snapshotUnix: number, floor: number = 
 export function snapshotDateUtc(records: RawProtocol[]): number {
   let latest = 0;
   for (const p of records) {
+    if (p === null || typeof p !== 'object') continue;
     const t = toNumber(p.listedAt);
     if (t !== null && t > latest && t <= 4102444800) latest = t;
   }
