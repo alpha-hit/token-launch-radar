@@ -12,7 +12,7 @@ Northlight — a token launch radar: it reads a sealed DefiLlama snapshot of pro
 mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <snapshot.json>
 ```
 
-Node.js 22.18 or later, standard library only. Reads `/input/snapshot.json` (or `--input <file>`), writes `board.json`, the dashboard with its data, screenshots and `dossier.json` to the output directory. Deterministic: two runs on the same snapshot write byte-identical outputs.
+Node.js 22.18 or later, standard library only. Reads the sealed snapshot from `/input` (or `--input <file>`), found by its content, not only its name, writes `board.json`, the dashboard with its data, screenshots and `dossier.json` to the output directory. Deterministic: two runs on the same snapshot write byte-identical outputs.
 
 ## How the ranking works
 

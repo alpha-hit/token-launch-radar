@@ -142,8 +142,45 @@ export function parseSnapshot(text: string): RawProtocol[] {
     for (const key of ['protocols', 'data', 'rows']) {
       if (Array.isArray(obj[key])) return obj[key] as RawProtocol[];
     }
+    // The sealed file's wrapper is the platform's own shape, not ours
+    // to assume: look for the protocol array wherever it sits — the
+    // largest array of objects that carry a protocol's fields, at any
+    // depth. A file that holds no such array is not a snapshot.
+    const found = findProtocolArray(data);
+    if (found !== null) return found;
   }
   throw new Error('snapshot.json: expected a JSON array of protocols (or {protocols: [...]})');
+}
+
+function looksLikeProtocol(v: unknown): boolean {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  return (
+    (typeof o.slug === 'string' && o.slug.length > 0) ||
+    (typeof o.name === 'string' && typeof o.tvl === 'number') ||
+    (typeof o.tvl === 'number' && typeof o.category === 'string')
+  );
+}
+
+/** The largest array of protocol-like objects anywhere under `data`, or null. */
+function findProtocolArray(data: unknown): RawProtocol[] | null {
+  let best: RawProtocol[] | null = null;
+  const visit = (v: unknown): void => {
+    if (Array.isArray(v)) {
+      if (v.length > 0 && v.every(looksLikeProtocol) && (best === null || v.length > best.length)) {
+        best = v as RawProtocol[];
+      }
+      for (const item of v) visit(item);
+      return;
+    }
+    if (v !== null && typeof v === 'object') {
+      for (const k of Object.keys(v as Record<string, unknown>)) {
+        visit((v as Record<string, unknown>)[k]);
+      }
+    }
+  };
+  visit(data);
+  return best;
 }
 
 /**
@@ -189,12 +226,16 @@ export function normalise(p: RawProtocol, snapshotUnix: number, floor: number = 
 }
 
 /** The snapshot's own date: the newest listedAt it records, so the age
- *  of every protocol is measured against the data itself. */
+ *  of every protocol is measured against the data itself. A listing
+ *  date outside the sane range for unix seconds (a millisecond
+ *  timestamp, a far-future value) is ignored: a single bad row must
+ *  not move the snapshot's date, and a date past year 9999 would make
+ *  `toISOString` throw and the whole run fail. */
 export function snapshotDateUtc(records: RawProtocol[]): number {
   let latest = 0;
   for (const p of records) {
     const t = toNumber(p.listedAt);
-    if (t !== null && t > latest) latest = t;
+    if (t !== null && t > latest && t <= 4102444800) latest = t;
   }
   // Fall back to the sealed snapshot's date when a snapshot records no
   // listing dates at all; the value is a constant of the data, not the
