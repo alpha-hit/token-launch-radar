@@ -47,6 +47,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import {
   auditLanes,
   normalise,
@@ -87,6 +88,20 @@ function parseArgs(argv: string[]): { input: string | null } {
   return { input };
 }
 
+const GZIP_MAGIC = new Uint8Array([0x1f, 0x8b]);
+
+/** Read a snapshot file as text. A sealed snapshot frozen through a
+ *  different serialiser may arrive gzip-compressed: bytes starting
+ *  with the gzip magic are decompressed first (Node's own zlib, no
+ *  dependency). Anything else is read as UTF-8, as before. */
+function readInputText(path: string): string {
+  const bytes = readFileSync(path);
+  if (bytes.length >= 2 && bytes[0] === GZIP_MAGIC[0] && bytes[1] === GZIP_MAGIC[1]) {
+    return gunzipSync(bytes).toString('utf8');
+  }
+  return bytes.toString('utf8');
+}
+
 function findSnapshot(explicit: string | null): string {
   if (explicit !== null) return explicit;
   const dir = process.env.MAKEFUN_INPUT_DIR ?? '/input';
@@ -109,9 +124,9 @@ function findSnapshot(explicit: string | null): string {
       } catch {
         return;
       }
-      if (size > 64 * 1024 * 1024) return;
+      if (size > 256 * 1024 * 1024) return;
       try {
-        const rows = parseSnapshot(readFileSync(path, 'utf8'));
+        const rows = parseSnapshot(readInputText(path));
         if (rows.length > 0) candidates.push({ path, rows: rows.length });
       } catch {
         return;
@@ -149,7 +164,7 @@ function main(): void {
   const { input } = parseArgs(process.argv.slice(2));
   const snapshotPath = findSnapshot(input);
   console.log(`${TITLE}: reading ${snapshotPath}`);
-  const raw: RawProtocol[] = parseSnapshot(readFileSync(snapshotPath, 'utf8'));
+  const raw: RawProtocol[] = parseSnapshot(readInputText(snapshotPath));
   const snapshotUnix = snapshotDateUtc(raw);
   const snapshotIso = new Date(snapshotUnix * 1000).toISOString();
   console.log(`${TITLE}: snapshot holds ${raw.length} protocols, dated ${snapshotIso.slice(0, 10)}`);
